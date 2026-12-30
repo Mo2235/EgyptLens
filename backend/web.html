@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>EgyptLens</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:520px;margin:auto;padding:16px}
+button,input,textarea,label.btn{font:inherit;display:block;box-sizing:border-box;width:100%;padding:12px;margin:8px 0;border-radius:10px;border:1px solid #888}
+button,label.btn{background:#0b2545;color:#fff;text-align:center;cursor:pointer}
+[hidden]{display:none!important}
+</style></head><body>
+<button id="lang"></button>
+<h2>EgyptLens</h2>
+<div id="auth">
+<input id="email" type="email"><input id="password" type="password">
+<button id="login" data-ar="دخول" data-en="Sign in"></button>
+<button id="register" data-ar="حساب جديد" data-en="Create account"></button>
+</div>
+<div id="home" hidden>
+<label class="btn"><span data-ar="صوّر أو اختار صورة" data-en="Take or choose a photo"></span><input id="photo" type="file" accept="image/*" hidden></label>
+<input id="q"><button id="search" data-ar="بحث" data-en="Search"></button>
+<button id="favs" data-ar="المفضلة" data-en="Favorites"></button>
+<button id="hist" data-ar="السجل" data-en="History"></button>
+<button id="del" data-ar="مسح الحساب" data-en="Delete account"></button>
+</div>
+<p id="msg" role="status"></p>
+<div id="out"></div>
+<script>
+const $ = id => document.getElementById(id);
+let lang = 'ar', token = null;
+const t = (ar, en) => lang === 'ar' ? ar : en;
+
+function paint() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = t('rtl', 'ltr');
+  document.querySelectorAll('[data-ar]').forEach(e => e.textContent = e.dataset[lang]);
+  $('lang').textContent = t('English', 'عربي');
+  $('email').placeholder = t('الإيميل', 'Email');
+  $('password').placeholder = t('كلمة السر (8 على الأقل)', 'Password (8+)');
+  $('q').placeholder = t('اسم القطعة', 'Artifact name');
+}
+async function api(path, options = {}) {
+  if (token) options.headers = {...options.headers, Authorization: 'Bearer ' + token};
+  const r = await fetch(path, options);
+  const data = r.status === 204 ? null : await r.json();
+  if (!r.ok) throw new Error(r.status + ': ' + (typeof data.detail === 'string' ? data.detail : t('بيانات غير صحيحة', 'Invalid input')));
+  return data;
+}
+const json = body => ({method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+function run(action) {
+  return async () => {
+    $('msg').textContent = t('لحظة…', 'Wait…');
+    try { $('msg').textContent = ''; await action(); }
+    catch (e) { $('msg').textContent = e.message; }
+  };
+}
+function add(tag, text, onclick) {
+  const e = document.createElement(tag);
+  e.textContent = text;
+  if (onclick) e.onclick = run(onclick);
+  $('out').append(e);
+}
+function show(a) {
+  $('out').replaceChildren();
+  add('h3', a.name);
+  add('p', a.site || '');
+  add('p', a.history || t('الوصف لسه متضافش', 'No description yet'));
+  add('button', t('اسمع', 'Listen'), () => {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(a.name + '. ' + a.history);
+    u.lang = /[\u0600-\u06FF]/.test(u.text) ? 'ar' : 'en-US';
+    speechSynthesis.speak(u);
+  });
+  add('button', t('حفظ في المفضلة', 'Save to favorites'), async () => {
+    await api('/favorites/' + a.id, {method: 'PUT'});
+    $('msg').textContent = t('اتحفظت', 'Saved');
+  });
+  add('button', t('بلّغ عن معلومة غلط', 'Report a problem'), async () => {
+    const report = prompt(t('اكتب المشكلة', 'Describe the problem'));
+    if (!report) return;
+    await api('/artifacts/' + a.id + '/feedback', json({report}));
+    $('msg').textContent = t('وصلنا', 'Sent');
+  });
+}
+async function list(path) {
+  const items = await api(path);
+  $('out').replaceChildren();
+  items.forEach(a => add('button', a.name, () => show(a)));
+  if (!items.length) add('p', t('مفيش نتايج', 'No results'));
+}
+async function signIn(register) {
+  const email = $('email').value.trim(), password = $('password').value;
+  if (register) await api('/register', json({email, password}));
+  const r = await api('/login', {method: 'POST', body: new URLSearchParams({username: email, password})});
+  token = r.access_token;
+  $('auth').hidden = true;
+  $('home').hidden = false;
+}
+// بنصغر الصورة ونحولها JPEG عشان صور الآيفون
+async function shrink(file) {
+  const img = new Image();
+  img.src = URL.createObjectURL(file);
+  await img.decode();
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas');
+  c.width = img.width * k; c.height = img.height * k;
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  URL.revokeObjectURL(img.src);
+  return new Promise(done => c.toBlob(done, 'image/jpeg', 0.85));
+}
+$('photo').onchange = run(async () => {
+  const file = $('photo').files[0];
+  if (!file) return;
+  const form = new FormData();
+  form.append('file', await shrink(file), 'photo.jpg');
+  $('photo').value = '';
+  $('out').replaceChildren();
+  $('msg').textContent = t('بنتعرف على القطعة…', 'Identifying…');
+  const r = await api('/identify?lang=' + lang, {method: 'POST', body: form});
+  $('msg').textContent = '';
+  if (r.recognized && r.confident) show(r.matches[0]);
+  else if (r.recognized) {
+    add('h3', t('مش متأكد، هل هي واحدة من دول؟', 'Not sure. Is it one of these?'));
+    r.matches.forEach(a => add('button', a.name, () => show(a)));
+    add('p', t('لو ولا واحدة، يبقى القطعة مش عندنا لسه', 'If none, we do not have it yet'));
+  }
+  else $('msg').textContent = t('مش متعرف على القطعة', 'Artifact not recognized');
+});
+$('lang').onclick = () => { lang = t('en', 'ar'); $('out').replaceChildren(); paint(); };
+$('login').onclick = run(() => signIn(false));
+$('register').onclick = run(() => signIn(true));
+$('search').onclick = run(() => list('/artifacts?lang=' + lang + '&q=' + encodeURIComponent($('q').value)));
+$('favs').onclick = run(() => list('/favorites?lang=' + lang));
+$('hist').onclick = run(() => list('/history?lang=' + lang));
+$('del').onclick = run(async () => {
+  if (!confirm(t('تمسح الحساب نهائيًا؟', 'Delete account?'))) return;
+  await api('/me', {method: 'DELETE'});
+  location.reload();
+});
+paint();
+</script></body></html>
